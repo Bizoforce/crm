@@ -42,15 +42,50 @@ accept again.
 ## "I am human" check
 
 Sign-up uses Cloudflare Turnstile. Create a widget for your domain at Cloudflare and set
-`PLATFORM_CAPTCHA_SITE_KEY` and `PLATFORM_CAPTCHA_SECRET`. The server will not start in
-production without them, unless you set `PLATFORM_CAPTCHA=off`.
+`PLATFORM_CAPTCHA_SITE_KEY` and `PLATFORM_CAPTCHA_SECRET`. They can also be saved on the super admin screen. In production, sign-up stays closed without them,
+unless you set `PLATFORM_CAPTCHA=off`.
 
 ## Super admin screen
 
-At your domain's `/platform` (never at a company's address) you can see every company, its owner,
-sign-up date, head count, last sign-in and size, switch it off or on, delete one that is switched
-off, edit your terms and privacy notice, and read what was done there. It shows no company's
-records.
+At your domain's `/platform` (never at a company's address) there are five tabs:
+
+- **Companies:** every company, its owner, sign-up date, head count, last sign-in and size; switch
+  it off or on, and delete one that is switched off. Click a name for its page.
+- **A company's page:** limits on active users and file storage, your private notes, its
+  administrators and what you have done to it.
+- **Sign-ups:** requests that are not companies yet. Send the confirmation link again, approve or
+  remove them.
+- **Settings:** open or close sign-up, require your approval, and set up the platform's mail
+  server and "I am human" keys.
+- **Terms** and **History.**
+
+It shows no company's records. From a company it reads a head count, the last sign-in and its
+administrators' names, email addresses, two-factor state and last sign-in.
+
+### Limits
+
+A user limit counts active staff accounts, including employees; client portal contacts are not
+counted. Lowering it below the current number deactivates nobody: it stops more being added.
+
+### Helping an administrator who cannot sign in
+
+Check who is asking first. **Send password link** emails a one-hour link to the administrator's
+own address; you do not see it. **Turn off two-factor** asks for your authenticator code, signs
+them out and emails them. Neither tells you their password. Both are written in the company's own
+activity log.
+
+### Approval
+
+With approval on, a person still confirms their email and chooses a password; the company is
+created when you approve it. The address name is held for 30 days, after which the request is
+dropped. Closing sign-up stops new requests only: links already sent still work, so remove those
+under Sign-ups if you need to.
+
+### Settings saved on the screen
+
+Mail and "I am human" keys saved here are used instead of the ones in the settings file, and are
+stored encrypted with `APP_SECRET`. Saving or removing them asks for your authenticator code.
+Mail is saved only if a test message to you gets through, and the keys only if the box passes.
 
 There is no account until you make one on the server:
 
@@ -104,6 +139,10 @@ Its files stay where they are. Staff then sign in at `yourname.yourdomain.com`, 
 earlier to the old address no longer open.
 
 ## What has been tested
+
+The controls added to the super admin screen on 30 November 2026 (sign-up control, approval,
+limits, company page, owner recovery, settings) have automated tests. They have not had a
+production run or a security review.
 
 Latest production run, after the super admin screen and candidate resumes were added: sign-up with
 terms and the "I am human" check (Cloudflare's always-pass test keys), two companies kept apart

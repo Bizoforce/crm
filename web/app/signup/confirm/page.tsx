@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 export default function ConfirmSignupPage() {
   const [pending, setPending] = useState<{ company: string; email: string; address: string } | null>(null);
   const [error, setError] = useState('');
+  const [waiting, setWaiting] = useState(false);
 
   useEffect(() => {
     api<{ company: string; email: string; address: string }>('/platform/pending', 'POST', { token: window.location.hash.slice(1) })
@@ -21,7 +22,12 @@ export default function ConfirmSignupPage() {
       <div className="card space-y-3">
         <h1 className="text-xl font-semibold">Set up your CRM</h1>
         <Alert>{error}</Alert>
-        {pending && (
+        {waiting && (
+          <p className="text-sm">
+            Thank you. Your email is confirmed. We check each new company before creating it, and will email you when yours is ready.
+          </p>
+        )}
+        {pending && !waiting && (
           <>
             <p className="text-sm">
               <strong>{pending.company}</strong> at {pending.address}, with the administrator {pending.email}.
@@ -31,11 +37,12 @@ export default function ConfirmSignupPage() {
             <Form
               submit="Create my CRM"
               onSubmit={async (values) => {
-                const made = await api<{ url: string }>('/platform/confirm', 'POST', {
+                const made = await api<{ url?: string; waiting?: boolean }>('/platform/confirm', 'POST', {
                   token: window.location.hash.slice(1),
                   password: values.password,
                 });
-                window.location.assign(made.url);
+                if (made.url) window.location.assign(made.url);
+                else setWaiting(true);
               }}
             >
               <Field label="Choose a password (at least 10 characters)">

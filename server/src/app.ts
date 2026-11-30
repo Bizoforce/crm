@@ -47,6 +47,8 @@ import { legalRoutes, portalPrivacyRoutes, privacyRoutes } from './modules/priva
 import { portalExtraRoutes, registrationRoutes } from './modules/portal-extras.js';
 import { extraRoutes, publicSurveyRoutes } from './modules/extras.js';
 import { reportRoutes } from './modules/reports.js';
+import { billingRoutes } from './modules/billing.js';
+import { publicUploadRoutes } from './modules/upload-links.js';
 import { recurringRoutes } from './modules/recurring.js';
 import { accessRoutes, publicRoutes } from './modules/public-access.js';
 import { supportSetupRoutes, ticketRoutes } from './modules/tickets.js';
@@ -165,6 +167,7 @@ export async function buildApp({ logger = false } = {}) {
   await app.register(hrRoutes, { prefix: '/api/hr' });
   await app.register(salaryRoutes, { prefix: '/api/salaries' });
   await app.register(resourceRoutes, { prefix: '/api/resources' });
+  await app.register(billingRoutes, { prefix: '/api/resources' });
   await app.register(opportunityRoutes, { prefix: '/api/opportunities' });
   await app.register(submissionRoutes, { prefix: '/api/submissions' });
   await app.register(settingsRoutes, { prefix: '/api/settings' });
@@ -210,6 +213,7 @@ export async function buildApp({ logger = false } = {}) {
   await app.register(registrationRoutes, { prefix: '/api/public/register' });
   await app.register(accessRoutes, { prefix: '/api/access' });
   await app.register(publicRoutes, { prefix: '/api/public' });
+  await app.register(publicUploadRoutes, { prefix: '/api/public/uploads' });
   await app.register(notificationRoutes, { prefix: '/api/notifications' });
   await app.register(mailRoutes, { prefix: '/api/mail' });
   await app.register(mailConnectionRoutes, { prefix: '/api/mail' });

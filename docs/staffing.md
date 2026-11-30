@@ -27,7 +27,8 @@ The people placed with clients are what the company sells. The flow:
    client's contacts, with chosen files such as a CV.
 4. Move it through interview, selected, offered, joined or rejected. Setting an interview
    reminds its handler an hour before.
-5. **Create the deployment** when the person joins; the rates carry over.
+5. When the person joins, choose **Joined** on the submission, give the start date and press
+   **Save and create deployment**; the rates carry over. Joined cannot be set without it.
 6. On the deployment, **Draft invoice** for a month: quantity times the client rate. Add tax
    and send it from Money, Invoices. A month is not billed twice.
 
@@ -36,12 +37,54 @@ The people placed with clients are what the company sells. The flow:
   person's phone or email, vendor or pay. **Attached files go unchanged:** check that a CV
   does not show contact details.
 - It needs a connected mailbox. Without one, set the stage to "Sent to client" by hand.
-- Invoices are made one deployment and month at a time; nothing is billed automatically.
+- Nothing is billed automatically: a person starts each month's billing.
 - Reports: candidates put forward by client, and rates and margin of deployments.
+
+### Monthly billing
+
+Money, **Monthly billing** drafts the invoices for everyone deployed in a month at once.
+Choose the month, check the days or hours, untick anyone to leave out, and create. It needs the
+permissions to create invoices, see resources and see rates.
+
+- One invoice for each deployment, not one for each client.
+- **Monthly rate:** a full month bills the rate. Part of a month (joined or left in it) bills
+  the rate × days ÷ days in that month, by calendar days, rounded to the paisa.
+- **Daily rate:** working days are proposed (weekly days off and holidays taken out). **Hourly
+  rate:** type the hours.
+- **Without a timesheet**, leave and absence of a deployed person are not known to the system:
+  change the days before creating.
+- **With a timesheet** (a box on the deployment, or when marking someone joined): record the
+  approved days or hours, who at the client approved and when. Nothing is billed before that,
+  and only that is billed. A monthly rate bills rate × approved days ÷ the month's working
+  days. The approval can be changed until the month is invoiced. The signed timesheet itself
+  is not uploaded; keep it, or attach it to the invoice.
+- **Not being billed**, at the top of the screen, lists candidates marked joined with no
+  deployment, deployments still Proposed after their start date, and active deployments with no
+  client rate.
+- The purchase order number is written on the invoice line. An order that ended before the
+  period did is flagged. The amount left on an order is not tracked.
+- Drafts get no tax and are not sent. A month is not billed twice; deleting a draft frees it.
+
+## Documents people send themselves
+
+On an employee's or a resource's page, under **Files**, **Create upload link** gives a private
+address to copy and send to that person. It opens a page with one card for each kind of document,
+without signing in.
+
+- It works for 7 days. A new link replaces the old one; **Turn the link off** ends it. It also
+  stops when an employee is deactivated. The address is shown once.
+- It takes PDF, Word, JPG and PNG files up to 10 MB, at most 30 for each link. The files are not
+  scanned for viruses.
+- The page shows the person's first name, the company name and the names of what was sent through
+  that link. Nothing can be opened, downloaded or removed with it.
+- Employees are not asked for the offer letter or contract. A candidate's **Resume** upload counts
+  as their resume.
+- Whoever made the link is notified, once a day at most.
+- Anyone holding the link can add files to that record, so send it only to the person.
 
 ## What there is
 
-- **HR:** employee details and documents; punch in and out with hours; corrections by HR
+- **HR:** employee details and documents, filed by category (ID proof, offer letter and so on); punch in and out with hours; corrections by HR
   with a reason (the activity log keeps the old times); leave types, yearly allowances,
   requests, approval, balances; holidays and weekly days off.
 - **Staffing:** vendors; resources with skills, availability, payroll type and files;

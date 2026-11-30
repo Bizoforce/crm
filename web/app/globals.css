@@ -7,6 +7,21 @@
   button:not(:disabled) {
     cursor: pointer;
   }
+  /* The browser's file box loses its button look here, and reads as plain text. Every file box gets
+     a dashed outline and a real-looking button. Hidden ones (.sr-only) stay hidden: utilities win. */
+  input[type='file'] {
+    @apply block w-full max-w-md cursor-pointer rounded-md border-2 border-dashed border-slate-300 bg-white p-2 text-sm text-slate-500 hover:border-indigo-400;
+  }
+  input[type='file']::file-selector-button {
+    @apply mr-3 cursor-pointer rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700;
+  }
+  input[type='file']:hover::file-selector-button {
+    @apply border-indigo-500;
+  }
+  input[type='file']:disabled,
+  input[type='file']:disabled::file-selector-button {
+    @apply cursor-not-allowed opacity-60;
+  }
 }
 
 @layer components {

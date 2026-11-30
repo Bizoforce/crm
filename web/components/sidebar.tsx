@@ -61,6 +61,7 @@ export const GROUPS: { title: string; items: Item[] }[] = [
     title: 'Money',
     items: [
       ['/sales/invoices', 'Invoices', 'invoices', SEE],
+      ['/billing', 'Monthly billing', 'invoices', ['create']],
       ['/sales/payments', 'Payments', 'payments', ['view']],
       ['/sales/credit-notes', 'Credit notes', 'credit_notes', SEE],
       ['/subscriptions', 'Subscriptions', 'subscriptions', SEE],

@@ -17,7 +17,9 @@ interface Submission {
   customer: string;
   candidateId: number;
   candidate: string;
+  customerId: number;
   stage: string;
+  hasDeployment: boolean;
   interviewAt: string | null;
   feedback: string;
   notes: string;
@@ -48,11 +50,16 @@ export default function SubmissionPage() {
   const lookups = useApi<{ staff: { id: number; name: string }[]; currencies: { id: number; name: string }[] }>('/opportunities/lookups');
   const vendors = useApi<{ vendors: { id: number; name: string }[]; orders: { id: number; number: string; customerId: number | null }[] }>('/resources/lookups');
   const [note, setNote] = useState('');
+  // The stage chosen in the box but not yet saved.
+  const [picked, setPicked] = useState('');
   const row = loaded.data;
   if (!row || !lookups.data) return <Alert>{loaded.error || lookups.error}</Alert>;
   const edit = can('resources', 'edit');
   const setsRates = can('rates', 'view') && can('rates', 'edit');
   const left = margin(row.billRate, row.payRate);
+  // Marking someone joined and making their deployment are one step.
+  const joining = (picked || row.stage) === 'joined' && !row.hasDeployment;
+  const mayDeploy = can('resources', 'create');
 
   return (
     <Page
@@ -82,9 +89,13 @@ export default function SubmissionPage() {
             Margin: {row.currency} {left} per {row.rateUnit}
           </p>
         )}
-        <fieldset disabled={!edit}>
+        <fieldset disabled={!edit} onChange={(e) => {
+          const box = e.target as unknown as HTMLSelectElement;
+          if (box.name === 'stage') setPicked(box.value);
+        }}>
           <RecordForm
             done="Saved."
+            submit={joining ? 'Save and create deployment' : 'Save'}
             values={{ ...row, interviewAt: toInput(row.interviewAt) }}
             fields={[
               { name: 'stage', label: 'Stage', type: 'select', required: true, options: STAGES },
@@ -94,13 +105,67 @@ export default function SubmissionPage() {
               { name: 'feedback', label: 'Client feedback', type: 'textarea' },
               { name: 'notes', label: 'Our notes (never sent to the client)', type: 'textarea' },
             ]}
-            onSave={async (values) => {
-              const body = { ...values };
+            onSave={async (values, form) => {
+              const body: Record<string, unknown> = { ...values };
               if (!setsRates) for (const name of RATE_NAMES) delete body[name];
-              await api(`/submissions/${id}`, 'PUT', body);
-              await loaded.reload();
+              if (!joining) {
+                await api(`/submissions/${id}`, 'PUT', body);
+                await loaded.reload();
+                return;
+              }
+              if (!mayDeploy) throw new Error('Marking someone as joined makes a deployment, which you do not have permission to do');
+              const data = new FormData(form);
+              const text = (name: string) => String(data.get(name) ?? '');
+              // Everything else first, so that the deployment takes the rates just typed.
+              await api(`/submissions/${id}`, 'PUT', { ...body, stage: row.stage });
+              await api(`/submissions/${id}/deploy`, 'POST', {
+                startDate: text('startDate'),
+                endDate: text('endDate') || null,
+                poId: Number(text('poId')) || null,
+                vendorId: Number(text('vendorId')) || null,
+                needsTimesheet: data.has('needsTimesheet'),
+              });
+              setNote('Marked as joined, and the deployment was created with these rates.');
+              router.push('/deployments');
             }}
-          />
+          >
+            {joining && mayDeploy && (
+              <div className="grid gap-3 rounded-md border border-indigo-200 bg-indigo-50 p-3 sm:grid-cols-2">
+                <p className="text-sm sm:col-span-2">Saving creates their deployment. Billing starts from the start date.</p>
+                <Field label="Start">
+                  <input className="input" type="date" name="startDate" required defaultValue={today()} />
+                </Field>
+                <Field label="End (empty if open)">
+                  <input className="input" type="date" name="endDate" />
+                </Field>
+                <Field label="Client PO (can be added later)">
+                  <select className="input" name="poId" defaultValue="">
+                    <option value="">—</option>
+                    {vendors.data?.orders
+                      .filter((order) => order.customerId === row.customerId)
+                      .map((order) => (
+                        <option key={order.id} value={order.id}>
+                          {order.number}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+                <Field label="Vendor (empty: the candidate’s own)">
+                  <select className="input" name="vendorId" defaultValue="">
+                    <option value="">—</option>
+                    {vendors.data?.vendors.map((vendor) => (
+                      <option key={vendor.id} value={vendor.id}>
+                        {vendor.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                  <input type="checkbox" name="needsTimesheet" /> The client approves a timesheet before being billed
+                </label>
+              </div>
+            )}
+          </RecordForm>
           <p className="text-xs text-slate-500">Whoever handles it is reminded an hour before an interview.</p>
         </fieldset>
       </Panel>
@@ -169,26 +234,6 @@ export default function SubmissionPage() {
               </p>
             </Form>
           )}
-        </Panel>
-      )}
-
-      {edit && can('resources', 'create') && !['joined', 'rejected', 'withdrawn'].includes(row.stage) && vendors.data && (
-        <Panel title="They are joining: create the deployment">
-          <RecordForm
-            submit="Create deployment"
-            values={{ startDate: today() }}
-            fields={[
-              { name: 'startDate', label: 'Start', type: 'date', required: true },
-              { name: 'endDate', label: 'End', type: 'date' },
-              { name: 'poId', label: 'Client PO', type: 'select', numeric: true, options: vendors.data.orders.map((order) => [order.id, order.number]) },
-              { name: 'vendorId', label: 'Vendor (empty: the candidate’s own)', type: 'select', numeric: true, options: choices(vendors.data.vendors) },
-            ]}
-            onSave={async (values) => {
-              await api(`/submissions/${id}/deploy`, 'POST', { ...values, endDate: values.endDate || null });
-              setNote('Deployment created with these rates.');
-              router.push('/deployments');
-            }}
-          />
         </Panel>
       )}
 

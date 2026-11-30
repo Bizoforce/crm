@@ -10,6 +10,9 @@ export interface Tenant {
   database: string;
   /** Folder for its files under UPLOAD_DIR/tenants; empty for the folder used before there were companies. */
   uploadDir: string;
+  /** Limits the operator set; none when empty. */
+  maxUsers?: number | null;
+  storageMb?: number | null;
 }
 
 const store = new AsyncLocalStorage<Tenant>();

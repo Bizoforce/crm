@@ -13,7 +13,8 @@ export interface TenantRow extends Tenant {
   createdAt: Date;
 }
 
-const COLUMNS = `slug, name, database, upload_dir AS "uploadDir", status, owner_email AS "ownerEmail", created_at AS "createdAt"`;
+const COLUMNS = `slug, name, database, upload_dir AS "uploadDir", status, owner_email AS "ownerEmail", created_at AS "createdAt",
+  max_users AS "maxUsers", storage_mb AS "storageMb"`;
 const rows = async <Row extends object>(sql: string, params: unknown[] = []) => (await platformPool.query<Row>(sql, params)).rows;
 
 export async function migratePlatform() {
@@ -82,6 +83,15 @@ export async function migratePlatform() {
       action text NOT NULL,
       detail text NOT NULL DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS platform_settings (key text PRIMARY KEY, value text NOT NULL);
+    -- A sign-up whose address is proved can wait for the operator's approval, with its password.
+    ALTER TABLE signups ADD COLUMN IF NOT EXISTS id integer GENERATED ALWAYS AS IDENTITY;
+    ALTER TABLE signups ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
+    ALTER TABLE signups ADD COLUMN IF NOT EXISTS chosen_password text;
+    CREATE UNIQUE INDEX IF NOT EXISTS signups_awaiting ON signups (slug) WHERE confirmed_at IS NOT NULL;
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS max_users integer CHECK (max_users > 0);
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS storage_mb integer CHECK (storage_mb > 0);
+    ALTER TABLE tenants ADD COLUMN IF NOT EXISTS notes text NOT NULL DEFAULT '';
   `);
 }
 
@@ -138,6 +148,10 @@ export async function slugProblem(slug: string) {
   if (!SLUG.test(slug)) return 'Use 3 to 32 small letters, digits or hyphens, starting with a letter';
   if (RESERVED.has(slug)) return 'That address is reserved';
   if ((await rows('SELECT 1 FROM tenants WHERE slug = $1', [slug])).length) return 'That address is taken';
+  // Held for a company waiting to be approved.
+  if ((await rows('SELECT 1 FROM signups WHERE slug = $1 AND confirmed_at IS NOT NULL AND expires_at > now()', [slug])).length) {
+    return 'That address is taken';
+  }
   return null;
 }
 

@@ -25,9 +25,12 @@ export async function storedBytes() {
   return sizes.reduce((sum, size) => sum + size, 0);
 }
 
+/** What a company gets when the operator has not set its own figure. */
+export const defaultStorageMb = () => Number(process.env.TENANT_STORAGE_MB || 2048);
+
 export async function assertStorageRoom() {
   if (!multiTenant()) return;
-  const allowed = Number(process.env.TENANT_STORAGE_MB || 2048) * 1024 * 1024;
+  const allowed = (currentTenant()?.storageMb || defaultStorageMb()) * 1024 * 1024;
   if ((await storedBytes()) >= allowed) throw new HttpError(413, 'Your company has used all its file storage. Delete some files or contact us.');
 }
 

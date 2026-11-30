@@ -6,12 +6,14 @@ import { z } from 'zod';
 import { companyProfile, companyToday } from '../lib/company.js';
 import { hashPassword, randomToken } from '../lib/crypto.js';
 import { one, pool, query, transaction } from '../lib/db.js';
+import { withSeats } from '../lib/limits.js';
 import { allow, HttpError, logActivity, requireActor, signedIn } from '../lib/http.js';
 import { importRows, readDate, rowError } from '../lib/import.js';
 import { notify } from '../lib/notify.js';
 import { can, type Actor } from '../lib/permissions.js';
 import { id, insertRow, paramId, queryId, staffName, text, updateRow } from '../lib/records.js';
 import { fileRoutesFor } from './attachments.js';
+import { uploadLinkRoutes } from './upload-links.js';
 import { assertCanAssignRole } from './staff.js';
 
 /** A punch in older than this can no longer be closed by punching out: someone forgot. */
@@ -125,7 +127,7 @@ async function importEmployees(request: FastifyRequest) {
     await assertCanAssignRole(actor, role?.id);
   }
 
-  await transaction(async (client) => {
+  await withSeats(added, () => transaction(async (client) => {
     for (const person of people) {
       let staffId = person.existing;
       if (!staffId) {
@@ -153,7 +155,7 @@ async function importEmployees(request: FastifyRequest) {
       if (!managerId || managerId === staffId) throw rowError(person.index, `no other employee has the manager_email ${person.manager}`);
       await client.query('UPDATE employee_profiles SET manager_id = $2 WHERE staff_id = $1', [staffId, managerId]);
     }
-  });
+  }));
 
   const updated = people.length - added;
   await logActivity(actor.id, 'employee.imported', `${added} added, ${updated} updated`);
@@ -351,6 +353,8 @@ export async function hrRoutes(app: FastifyInstance) {
 
   // The employee reads their own documents; only HR adds or removes them.
   fileRoutesFor(app, '/employees/:id', 'employees', (request) => employeeFor(request, request.method === 'GET' ? 'view' : 'edit'));
+  // A link on which the employee adds documents without signing in.
+  uploadLinkRoutes(app, '/employees/:id', 'employees', (request) => employeeFor(request, 'edit'));
 
   // ---- Attendance ----
 

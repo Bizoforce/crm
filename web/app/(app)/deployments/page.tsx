@@ -34,6 +34,7 @@ interface Deployment {
   rateUnit: string;
   currencyId: number | null;
   currency: string | null;
+  needsTimesheet: boolean;
 }
 
 const STATUS: [string, string][] = [
@@ -81,7 +82,7 @@ export default function DeploymentsPage() {
           <fieldset disabled={!can('resources', current ? 'edit' : 'create')}>
             <RecordForm
               key={current?.id ?? 'new'}
-              values={current ?? { status: 'active', startDate: today(), rateUnit: 'month' }}
+              values={current ?? { status: 'active', startDate: today(), rateUnit: 'month', needsTimesheet: false }}
               fields={[
                 { name: 'candidateId', label: 'Resource', type: 'select', numeric: true, required: true, options: choices(options.candidates) },
                 { name: 'customerId', label: 'Client', type: 'select', numeric: true, required: true, options: choices(options.customers) },
@@ -93,6 +94,7 @@ export default function DeploymentsPage() {
                 { name: 'endDate', label: 'End', type: 'date' },
                 { name: 'status', label: 'Status', type: 'select', required: true, options: STATUS },
                 ...(setsRates ? rateFields(options.currencies) : []),
+                { name: 'needsTimesheet', label: 'Client approves a timesheet before billing', type: 'checkbox' },
                 { name: 'notes', label: 'Notes', type: 'textarea' },
               ]}
               onSave={async (values) => {
@@ -119,7 +121,16 @@ export default function DeploymentsPage() {
           )}
         </Panel>
       )}
-      {current && seesRates && can('invoices', 'create') && current.billRate && (
+      {current && seesRates && can('invoices', 'create') && current.billRate && current.needsTimesheet && (
+        <p className="text-sm text-slate-600">
+          This client approves a timesheet. Record it and bill under{' '}
+          <Link className="text-indigo-700 hover:underline" href="/billing">
+            Monthly billing
+          </Link>
+          .
+        </p>
+      )}
+      {current && seesRates && can('invoices', 'create') && current.billRate && !current.needsTimesheet && (
         <Panel title={`Draft an invoice for ${current.candidate}`}>
           <p className="text-sm text-slate-500">
             At {current.currency} {current.billRate} per {current.rateUnit}. The invoice is a draft: add tax and check it before sending.

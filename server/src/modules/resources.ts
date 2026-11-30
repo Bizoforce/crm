@@ -9,7 +9,7 @@ import { importRows, rowError } from '../lib/import.js';
 import { can, type Action, type Feature } from '../lib/permissions.js';
 import { bind, email, id, insertRow, likeTerm, page, PAGE_SIZE, paramId, queryId, staffName, text, updateRow } from '../lib/records.js';
 import { deleteWithFiles, fileRoutesFor } from './attachments.js';
-import { draftInvoice } from './sales.js';
+import { uploadLinkRoutes } from './upload-links.js';
 import { checkRates, hideRates, rateShape } from '../lib/rates.js';
 
 const date = z.iso.date();
@@ -170,6 +170,7 @@ const deploymentColumns = {
   payRate: 'pay_rate',
   rateUnit: 'rate_unit',
   currencyId: 'currency_id',
+  needsTimesheet: 'needs_timesheet',
 };
 const deploymentShape = z
   .strictObject({
@@ -185,6 +186,7 @@ const deploymentShape = z
     notes: text(5000).default(''),
     // Left out, the rates already saved stay.
     ...rateShape,
+    needsTimesheet: z.boolean().optional(),
   })
   .refine((data) => !data.endDate || data.startDate <= data.endDate, 'The end date is before the start date')
   .refine((data) => data.status !== 'ended' || !!data.endDate, 'Give the date it ended');
@@ -201,7 +203,7 @@ const deploymentSelect = `SELECT d.id, d.candidate_id AS "candidateId", c.name A
   d.vendor_id AS "vendorId", v.name AS vendor, d.po_id AS "poId", o.number AS po, d.role, d.location, d.start_date AS "startDate",
   d.end_date AS "endDate", d.status, d.notes, (${ACTIVE}) AS running,
   d.bill_rate::text AS "billRate", d.pay_rate::text AS "payRate", d.rate_unit AS "rateUnit", d.currency_id AS "currencyId",
-  (SELECT code FROM currencies x WHERE x.id = d.currency_id) AS currency,
+  (SELECT code FROM currencies x WHERE x.id = d.currency_id) AS currency, d.needs_timesheet AS "needsTimesheet",
   d.status = 'active' AND d.end_date < company_today() AS overdue
   FROM deployments d JOIN candidates c ON c.id = d.candidate_id JOIN customers k ON k.id = d.customer_id
   LEFT JOIN vendors v ON v.id = d.vendor_id LEFT JOIN purchase_orders o ON o.id = d.po_id`;
@@ -381,6 +383,14 @@ export async function resourceRoutes(app: FastifyInstance) {
     return { ok: true };
   });
   filesFor(app, '/candidates/:id', 'candidates', 'resources', 'candidates');
+  // A link on which the candidate adds documents without signing in.
+  uploadLinkRoutes(app, '/candidates/:id', 'candidates', async (request: FastifyRequest) => {
+    const actor = requireActor(request);
+    if (!can(actor, 'resources', 'edit')) throw new HttpError(403, 'You do not have permission for this');
+    const recordId = paramId(request);
+    if (!(await one('SELECT 1 FROM candidates WHERE id = $1', [recordId]))) throw new HttpError(404, 'Record not found');
+    return { actor, recordId };
+  });
 
   // ---- Deployments (part of the resources permission) ----
 
@@ -443,60 +453,6 @@ export async function resourceRoutes(app: FastifyInstance) {
     if (!(await one('DELETE FROM deployments WHERE id = $1 RETURNING id', [paramId(request)]))) throw new HttpError(404, 'Deployment not found');
     await logActivity(requireActor(request).id, 'deployment.deleted', `#${paramId(request)}`);
     return { ok: true };
-  });
-
-  /**
-   * A draft invoice for one month of a deployment. The quantity (months, days or hours) is typed in;
-   * taxes are added on the draft. The same month is not billed twice.
-   */
-  app.post('/deployments/:id/invoice', { preHandler: allow('invoices', 'create') }, async (request, reply) => {
-    const actor = requireActor(request);
-    if (!can(actor, 'resources', 'view') || !can(actor, 'rates', 'view')) throw new HttpError(403, 'You do not have permission for this');
-    const rowId = paramId(request);
-    const data = z
-      .strictObject({
-        month: z.string().regex(/^(19|20)\d{2}-(0[1-9]|1[0-2])$/, 'Choose a month'),
-        quantity: z.string().regex(/^\d{1,5}(\.\d{1,2})?$/, 'Enter a quantity such as 1 or 22'),
-      })
-      .parse(request.body);
-    const row = (await found(deploymentSelect, 'd', rowId, 'Deployment')) as unknown as {
-      candidate: string;
-      customerId: number;
-      role: string;
-      billRate: string | null;
-      currencyId: number | null;
-      status: string;
-      startDate: string;
-      endDate: string | null;
-    };
-    if (!row.billRate || !row.currencyId) throw new HttpError(409, 'Enter the rate charged to the client on this deployment first');
-    if (row.status === 'proposed' || row.status === 'cancelled') throw new HttpError(409, 'This deployment never started');
-    if (data.month < row.startDate.slice(0, 7) || (row.endDate && data.month > row.endDate.slice(0, 7))) {
-      throw new HttpError(400, 'The deployment did not run in that month');
-    }
-    if (Number(data.quantity) <= 0) throw new HttpError(400, 'The quantity must be more than nothing');
-    const first = `${data.month}-01`;
-    const monthName = new Date(`${first}T00:00:00Z`).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-    const today = (await one<{ today: string }>('SELECT company_today() AS today'))!.today;
-    const insert = await draftInvoice(actor, {
-      customerId: row.customerId,
-      currencyId: row.currencyId,
-      issueDate: today,
-      subject: `${row.candidate}, ${monthName}`.slice(0, 200),
-      lines: [{ name: `${row.candidate}${row.role ? `, ${row.role}` : ''}`.slice(0, 200), description: monthName, quantity: data.quantity, rate: row.billRate }],
-    });
-    const invoiceId = await transaction(async (client) => {
-      await client.query('SELECT 1 FROM deployments WHERE id = $1 FOR UPDATE', [rowId]);
-      if ((await client.query('SELECT 1 FROM deployment_invoices WHERE deployment_id = $1 AND month = $2', [rowId, first])).rowCount) {
-        throw new HttpError(409, 'That month already has an invoice for this deployment');
-      }
-      const made = await insert(client, actor.id);
-      const documentId = made;
-      await client.query('INSERT INTO deployment_invoices (deployment_id, month, document_id) VALUES ($1, $2, $3)', [rowId, first, documentId]);
-      return documentId;
-    });
-    await logActivity(actor.id, 'deployment.invoiced', `#${rowId} ${data.month}`);
-    return reply.code(201).send({ invoiceId });
   });
 
   // ---- Purchase orders ----

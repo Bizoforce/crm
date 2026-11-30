@@ -1,36 +1,28 @@
 // The platform's own address: companies sign up here. A company is made only after the person
 // proves the email address, by opening a link sent to it.
 import type { FastifyInstance } from 'fastify';
-import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { hashPassword, randomToken, sha256 } from '../lib/crypto.js';
 import { platformPool } from '../lib/db.js';
 import { HttpError } from '../lib/http.js';
+import { platformMail } from '../lib/platform-mail.js';
+import { captchaMissing, captchaSettings, signupSettings } from '../lib/platform-settings.js';
 import { createTenant, findTenant, legalDocuments, maxTenants, slugProblem } from '../lib/platform.js';
 import { currentTenant, multiTenant, originFor, platformOrigin, slugFromHost } from '../lib/tenant.js';
 import { passwordSchema } from './auth.js';
 import { verifyTurnstile } from './integrations.js';
 
-type Send = (to: string, subject: string, body: string) => Promise<void>;
-let send: Send | null = null;
-/** Tests stand in for the platform's mail server here. */
-export const setPlatformMail = (next: Send | null) => (send = next);
-
-function platformMail(log: (message: string) => void): Send | null {
-  if (send) return send;
-  const url = process.env.PLATFORM_SMTP_URL;
-  const from = process.env.PLATFORM_MAIL_FROM;
-  if (url && from) {
-    return async (to, subject, text) => {
-      await nodemailer.createTransport(url).sendMail({ from, to, subject, text });
-    };
-  }
-  // On a developer's own computer the link is printed instead. Never on a live server.
-  if (process.env.NODE_ENV !== 'production') return async (to, _subject, text) => log(`Sign-up mail for ${to}:\n${text}`);
-  return null;
-}
-
 const HOURS = 24;
+/** How long a proved sign-up waits for approval before it is dropped. */
+const WAIT_DAYS = 30;
+
+/** The message holding a confirmation link. Nothing the visitor typed goes into it. */
+export const confirmationMail = (token: string) =>
+  [
+    'Confirm your new CRM account',
+    // The key is after #, so it is not sent to any server or written to a log by opening the page.
+    `Open this link within ${HOURS} hours to create your account:\n${platformOrigin()}/signup/confirm#${token}\n\nIf you did not ask for this, ignore this message.`,
+  ] as const;
 /** One person's inbox, however the address is written: plus-tags, and dots at Gmail. */
 function inbox(email: string) {
   const [local, domain] = email.split('@');
@@ -58,14 +50,45 @@ function onPlatform() {
   if (!multiTenant() || currentTenant()) throw new HttpError(404, 'Not found');
 }
 
+/** The address is proved: keeps the chosen password until the operator decides. */
+async function awaitApproval(token: string, password: string, log: (message: string) => void) {
+  const invalid = () => new HttpError(400, 'This link is not valid or has already been used');
+  const { rows } = await platformPool.query<{ slug: string }>(
+    'SELECT slug FROM signups WHERE token_hash = $1 AND expires_at > now() AND confirmed_at IS NULL',
+    [sha256(token)],
+  );
+  if (!rows[0]) throw invalid();
+  const problem = await slugProblem(rows[0].slug);
+  if (problem) throw new HttpError(409, problem);
+  // The key is replaced, so the link cannot be used again.
+  const kept = await platformPool.query(
+    `UPDATE signups SET confirmed_at = now(), chosen_password = $2, expires_at = now() + make_interval(days => $3), token_hash = $4
+     WHERE token_hash = $1 AND confirmed_at IS NULL`,
+    [sha256(token), await hashPassword(password), WAIT_DAYS, sha256(randomToken())],
+  );
+  if (!kept.rowCount) throw invalid();
+  const mail = await platformMail(log);
+  const operators = await platformPool.query<{ email: string }>('SELECT email FROM platform_admins WHERE password_hash IS NOT NULL');
+  for (const { email } of operators.rows) {
+    await mail?.(email, 'A company is waiting for approval', `Sign in to decide:\n${platformOrigin()}/platform`).catch((error: Error) =>
+      log(`Approval notice not sent: ${error.message}`),
+    );
+  }
+}
+
 export async function platformRoutes(app: FastifyInstance) {
   /** Which kind of address this is, for the web app to decide what to show. */
-  app.get('/where', async () => ({
-    multi: multiTenant(),
-    company: currentTenant()?.name ?? null,
-    // The public half of the platform's CAPTCHA, for the sign-up page.
-    captcha: multiTenant() && !currentTenant() ? (process.env.PLATFORM_CAPTCHA_SITE_KEY ?? '') : '',
-  }));
+  app.get('/where', async () => {
+    const platform = multiTenant() && !currentTenant();
+    const captcha = platform ? await captchaSettings() : null;
+    return {
+      multi: multiTenant(),
+      company: currentTenant()?.name ?? null,
+      // The public half of the platform's CAPTCHA, for the sign-up page.
+      captcha: captcha?.siteKey ?? '',
+      signupOpen: platform ? (await signupSettings()).open && !captchaMissing(captcha) : false,
+    };
+  });
 
   app.get('/legal', async () => {
     onPlatform();
@@ -83,13 +106,15 @@ export async function platformRoutes(app: FastifyInstance) {
     onPlatform();
     const data = signup.parse(request.body);
     if (data.website) return reply.code(202).send({ ok: true });
-    const mail = platformMail((message) => request.log.warn(message));
+    if (!(await signupSettings()).open) throw new HttpError(503, 'Sign-up is closed at the moment');
+    const mail = await platformMail((message) => request.log.warn(message));
     const legal = await legalDocuments();
     // Nobody can accept terms that have not been written.
     if (!mail || !legal) throw new HttpError(503, 'Sign-up is not available yet');
     if (data.accept !== legal.version) throw new HttpError(400, 'Accept the terms and privacy notice (reload the page if they have changed)');
-    const secret = process.env.PLATFORM_CAPTCHA_SECRET;
-    if (secret) await verifyTurnstile(secret, data.captcha, request.ip);
+    const captcha = await captchaSettings();
+    if (captchaMissing(captcha)) throw new HttpError(503, 'Sign-up is not available yet');
+    if (captcha) await verifyTurnstile(captcha.secret, data.captcha, request.ip);
     const problem = await slugProblem(data.slug);
     if (problem) throw new HttpError(409, problem);
 
@@ -103,7 +128,7 @@ export async function platformRoutes(app: FastifyInstance) {
       await client.query('DELETE FROM signups WHERE expires_at < now()');
       const { rows } = await client.query<{ emails: string[]; all: number; hour: number }>(
         `SELECT COALESCE(array_agg(email), '{}') AS emails, count(*)::int AS all,
-           count(*) FILTER (WHERE expires_at > now() + make_interval(hours => $1 - 1))::int AS hour FROM signups`,
+           count(*) FILTER (WHERE confirmed_at IS NULL AND expires_at > now() + make_interval(hours => $1 - 1))::int AS hour FROM signups`,
         [HOURS],
       );
       // One person gets at most two waiting links, and gets the same answer as for success.
@@ -125,15 +150,8 @@ export async function platformRoutes(app: FastifyInstance) {
     }
     if (!accepted) return reply.code(202).send({ ok: true });
 
-    // The key is after #, so it is not sent to any server or written to a log by opening the page.
-    const link = `${platformOrigin()}/signup/confirm#${token}`;
     try {
-      await mail(
-        data.email,
-        'Confirm your new CRM account',
-        // Nothing the visitor typed goes into the message: the form must not send their words to others.
-        `Open this link within ${HOURS} hours to create your account:\n${link}\n\nIf you did not ask for this, ignore this message.`,
-      );
+      await mail(data.email, ...confirmationMail(token));
     } catch (error) {
       request.log.error(error, 'Sign-up email failed');
       await platformPool.query('DELETE FROM signups WHERE token_hash = $1', [sha256(token)]);
@@ -147,7 +165,7 @@ export async function platformRoutes(app: FastifyInstance) {
     onPlatform();
     const { token } = z.strictObject({ token: tokenShape }).parse(request.body);
     const { rows } = await platformPool.query<{ slug: string; company: string; email: string }>(
-      'SELECT slug, company, email FROM signups WHERE token_hash = $1 AND expires_at > now()',
+      'SELECT slug, company, email FROM signups WHERE token_hash = $1 AND expires_at > now() AND confirmed_at IS NULL',
       [sha256(token)],
     );
     if (!rows[0]) throw new HttpError(400, 'This link is not valid or has already been used');
@@ -159,9 +177,13 @@ export async function platformRoutes(app: FastifyInstance) {
   app.post('/confirm', { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (request, reply) => {
     onPlatform();
     const { token, password } = z.strictObject({ token: tokenShape, password: passwordSchema }).parse(request.body);
+    if ((await signupSettings()).approval) {
+      await awaitApproval(token, password, (message) => request.log.warn(message));
+      return reply.code(202).send({ waiting: true });
+    }
     // Taken as it is read, so one link cannot make two companies. Put back if making fails.
     const { rows } = await platformPool.query<{ slug: string; company: string; email: string; firstName: string; lastName: string; expiresAt: Date; termsVersion: string; acceptedAt: Date }>(
-      `DELETE FROM signups WHERE token_hash = $1 AND expires_at > now()
+      `DELETE FROM signups WHERE token_hash = $1 AND expires_at > now() AND confirmed_at IS NULL
        RETURNING slug, company, email, first_name AS "firstName", last_name AS "lastName", expires_at AS "expiresAt",
          terms_version AS "termsVersion", accepted_at AS "acceptedAt"`,
       [sha256(token)],

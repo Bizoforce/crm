@@ -7,6 +7,7 @@ import { covers, isSensitive, permissionsSchema, type Actor, type Permissions } 
 import { passwordSchema } from './auth.js';
 import { companyName, queueEmail } from '../lib/mail.js';
 import { webOrigin } from '../lib/tenant.js';
+import { withSeats } from '../lib/limits.js';
 
 const fields = {
   email: z.email().transform((value) => value.toLowerCase()),
@@ -71,10 +72,12 @@ export async function staffRoutes(app: FastifyInstance) {
     await assertCanAssignRole(actor, data.roleId);
 
     const columns = columnsFor({ ...data, passwordHash: await hashPassword(password) });
-    const created = await one<{ id: number }>(
-      `INSERT INTO staff (${columns.map((item) => item.column).join(', ')})
-       VALUES (${columns.map((_, index) => `$${index + 1}`).join(', ')}) RETURNING id`,
-      columns.map((item) => item.value),
+    const created = await withSeats(data.active ? 1 : 0, () =>
+      one<{ id: number }>(
+        `INSERT INTO staff (${columns.map((item) => item.column).join(', ')})
+         VALUES (${columns.map((_, index) => `$${index + 1}`).join(', ')}) RETURNING id`,
+        columns.map((item) => item.value),
+      ),
     );
     await logActivity(actor.id, 'staff.created', data.email);
     // Tells them where to sign in. The password is never sent, nor any sign-in link.
@@ -141,9 +144,11 @@ export async function staffRoutes(app: FastifyInstance) {
 
     const columns = columnsFor({ ...data, ...(password ? { passwordHash: await hashPassword(password) } : {}) });
     if (columns.length > 0) {
-      await query(
-        `UPDATE staff SET ${columns.map((item, index) => `${item.column} = $${index + 2}`).join(', ')} WHERE id = $1`,
-        [id, ...columns.map((item) => item.value)],
+      await withSeats(data.active === true && !target.active ? 1 : 0, () =>
+        query(`UPDATE staff SET ${columns.map((item, index) => `${item.column} = $${index + 2}`).join(', ')} WHERE id = $1`, [
+          id,
+          ...columns.map((item) => item.value),
+        ]),
       );
     }
     if (password || data.active === false) await query('DELETE FROM sessions WHERE staff_id = $1', [id]);

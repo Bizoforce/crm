@@ -164,3 +164,12 @@ One review after it was built found no way for a company to use or forge operato
 it: a stranger could lock an operator out by guessing; the proxy did not hide the certificate check
 (`/api/platform/tls-check`) as intended; a switch-off that failed part-way was not recorded and left
 old sign-ins; `adopt` would accept the platform database itself.
+
+## Super admin controls added 30 November 2026 (not yet reviewed)
+
+Owner recovery, sign-up approval, limits and on-screen mail and CAPTCHA settings. What guards
+them: the super admin session and exact-origin check; a fresh authenticator code to turn off a
+company administrator's two-factor or to change mail or CAPTCHA settings; password links sent
+only to the administrator's own address; stored secrets encrypted and never returned. Have these
+reviewed before going live: a super admin who also controls the platform's mail server could
+receive an administrator's password link.

@@ -179,6 +179,7 @@ export async function submissionRoutes(app: FastifyInstance) {
     return {
       ...hideRates(actor, [row])[0],
       warnings: await warnings(row.candidateId, row.customerId, row.opportunityId),
+      hasDeployment: !!(await one(`SELECT 1 FROM deployments WHERE submission_id = $1 AND status <> 'cancelled'`, [row.id])),
       events: await query(
         `SELECT e.id, e.detail, e.created_at AS "createdAt", ${staffName('s')} AS author
          FROM submission_events e LEFT JOIN staff s ON s.id = e.staff_id WHERE e.submission_id = $1 ORDER BY e.id DESC`,
@@ -198,6 +199,9 @@ export async function submissionRoutes(app: FastifyInstance) {
     const before = await findFor(actor, paramId(request), 'edit');
     const data = updateSchema.parse(request.body);
     checkRates(actor, data);
+    if (data.stage === 'joined' && before.stage !== 'joined') {
+      throw new HttpError(409, 'To mark someone as joined, create their deployment with the start date');
+    }
     const interview = data.interviewAt ? new Date(data.interviewAt) : null;
     // The box on screen holds no seconds, so only a change of minute is a new time.
     const minute = (moment: Date | null | undefined) => (moment ? Math.floor(moment.getTime() / 60_000) : null);
@@ -329,7 +333,13 @@ export async function submissionRoutes(app: FastifyInstance) {
     const row = await findFor(actor, paramId(request), 'edit');
     need(actor, 'create');
     const data = z
-      .strictObject({ startDate: z.iso.date(), endDate: z.iso.date().nullable().default(null), poId: id.nullable().default(null), vendorId: id.nullable().default(null) })
+      .strictObject({
+        startDate: z.iso.date(),
+        endDate: z.iso.date().nullable().default(null),
+        poId: id.nullable().default(null),
+        vendorId: id.nullable().default(null),
+        needsTimesheet: z.boolean().default(false),
+      })
       .parse(request.body);
     if (row.stage === 'rejected' || row.stage === 'withdrawn') throw new HttpError(409, 'This submission is closed');
     const vendor = data.vendorId ?? (await one<{ id: number | null }>('SELECT vendor_id AS id FROM candidates WHERE id = $1', [row.candidateId]))!.id;
@@ -348,6 +358,7 @@ export async function submissionRoutes(app: FastifyInstance) {
         endDate: data.endDate ?? '',
         status: 'active',
         notes: '',
+        needsTimesheet: data.needsTimesheet,
       });
       await client.query(
         `UPDATE deployments d SET submission_id = x.id, bill_rate = x.bill_rate, pay_rate = x.pay_rate, rate_unit = x.rate_unit, currency_id = x.currency_id

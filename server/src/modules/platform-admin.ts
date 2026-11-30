@@ -1,18 +1,19 @@
 // The super admin screen: the operator sees which companies exist and switches them on, off or
 // removes them. It answers at the platform's own address only. It never reads a company's records:
-// from a company's database it takes a head count and the last sign-in, nothing else.
+// from a company's database it takes a head count, the last sign-in and the administrators'
+// accounts, nothing else.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import { hashPassword, matchTotp, newTotpSecret, randomToken, sha256, verifyPassword } from '../lib/crypto.js';
-import { forgetPool, one, platformPool } from '../lib/db.js';
+import { platformPool } from '../lib/db.js';
 import { assertNotLocked, clearFailures, recordFailure } from '../lib/guard.js';
 import { HttpError } from '../lib/http.js';
 import { auditPlatform } from '../lib/platform-admin.js';
-import { deleteTenant, isBroken, legalDocuments, listTenants, setLegalDocument, setStatus, type TenantRow } from '../lib/platform.js';
+import { deleteTenant, isBroken, legalDocuments, listTenants, setLegalDocument, setStatus } from '../lib/platform.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
-import { currentTenant, inTenant, multiTenant, platformOrigin, SLUG } from '../lib/tenant.js';
-import { storedBytes } from './files.js';
+import { currentTenant, multiTenant, platformOrigin, SLUG } from '../lib/tenant.js';
+import { figures, manageRoutes } from './platform-manage.js';
 
 const SESSION_MS = 60 * 60 * 1000;
 // "__Host-" makes the browser refuse a cookie of this name set by any subdomain, and every company
@@ -66,33 +67,21 @@ async function startSession(reply: FastifyReply, email: string) {
   reply.setCookie(cookieName(), token, { ...cookieOptions(), maxAge: SESSION_MS / 1000 });
 }
 
+/** A fresh authenticator code, with wrong ones counted. */
+async function confirmCode(email: string, code: string) {
+  const who = `platform-confirm:${email}`;
+  assertNotLocked(who);
+  if (!(await useCode(email, code))) {
+    recordFailure(who);
+    throw new HttpError(400, 'Wrong or already used code. Wait for the next one.');
+  }
+}
+
 /** The library's own refusals are written for the command line; here they become a message. */
 const refusal = (error: unknown) => {
   if (error instanceof HttpError) throw error;
   throw new HttpError(409, (error as Error).message);
 };
-
-async function figures(tenant: TenantRow) {
-  const none = { people: null, activePeople: null, lastSignIn: null, databaseBytes: null, fileBytes: null };
-  if (tenant.status === 'creating') return none;
-  try {
-    const counted = await inTenant(tenant, async () => ({
-      ...(await one<{ people: number; activePeople: number; lastSignIn: Date | null }>(
-        'SELECT count(*)::int AS people, count(*) FILTER (WHERE active)::int AS "activePeople", max(last_login_at) AS "lastSignIn" FROM staff',
-      ))!,
-      // The company that was here first shares the base folder; only the files in it are its own.
-      fileBytes: await storedBytes().catch(() => null),
-    }));
-    const [size] = await rows<{ bytes: string }>('SELECT pg_database_size($1) AS bytes', [tenant.database]);
-    return { ...counted, databaseBytes: Number(size.bytes) };
-  } catch {
-    // One company that cannot be read must not hide the others.
-    return none;
-  } finally {
-    // Nothing is kept open for a company that is switched off.
-    if (tenant.status === 'suspended') await forgetPool(tenant.database);
-  }
-}
 
 export async function platformAdminRoutes(app: FastifyInstance) {
   app.addHook('onRequest', async (request, reply) => {
@@ -233,12 +222,7 @@ export async function platformAdminRoutes(app: FastifyInstance) {
     const slug = slugParam(request);
     const body = z.strictObject({ confirm: z.string().max(40), code: codeShape }).parse(request.body);
     if (body.confirm !== slug) throw new HttpError(400, `Type ${slug} to confirm`);
-    const who = `platform-delete:${email}`;
-    assertNotLocked(who);
-    if (!(await useCode(email, body.code))) {
-      recordFailure(who);
-      throw new HttpError(400, 'Wrong or already used code. Wait for the next one.');
-    }
+    await confirmCode(email, body.code);
     const [found] = await rows<{ status: string }>('SELECT status FROM tenants WHERE slug = $1', [slug]);
     if (!found) throw new HttpError(404, 'No such company');
     if (found.status === 'active') throw new HttpError(409, 'Switch the company off first');
@@ -248,6 +232,8 @@ export async function platformAdminRoutes(app: FastifyInstance) {
     await auditPlatform(email, 'company.deleted', slug);
     return { ok: true };
   });
+
+  manageRoutes(app, operator, confirmCode);
 
   // ---- Terms, privacy notice and the record of what was done ----
 

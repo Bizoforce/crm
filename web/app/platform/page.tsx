@@ -3,6 +3,10 @@
 // The super admin screen: every company on this installation, its terms, and what was done here.
 import { useState } from 'react';
 import { Panel } from '@/components/crm';
+import { CompanyPage } from '@/components/platform/company';
+import { PlatformSettings } from '@/components/platform/settings';
+import { CodeField, Entries, moment, size, STATUS, type Entry } from '@/components/platform/shared';
+import { Signups } from '@/components/platform/signups';
 import { Alert, Field, Form } from '@/components/ui';
 import { api, useApi } from '@/lib/api';
 import { setCompanyFormat, when } from '@/lib/format';
@@ -24,11 +28,7 @@ interface Company {
   fileBytes: number | null;
 }
 
-const STATUS = { creating: 'Not finished', active: 'On', suspended: 'Switched off' };
-const size = (bytes: number | null) => (bytes === null ? '—' : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
-const moment = (value: string | null) => (value ? when(value) : '—');
-
-function Companies() {
+function Companies({ onOpen }: { onOpen: (slug: string) => void }) {
   const list = useApi<Company[]>('/platform/admin/companies');
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState<Company | null>(null);
@@ -68,7 +68,9 @@ function Companies() {
                 {list.data.map((company) => (
                   <tr key={company.slug}>
                     <td>
-                      {company.name}
+                      <button className="font-medium text-indigo-700 hover:underline" onClick={() => onOpen(company.slug)}>
+                        {company.name}
+                      </button>
                       <a className="block text-xs text-indigo-700 hover:underline" href={company.address} target="_blank" rel="noopener noreferrer">
                         {company.address}
                       </a>
@@ -127,11 +129,9 @@ function Companies() {
             }}
           >
             <Field label={`Type ${removing.slug} to confirm`}>
-              <input className="input max-w-sm" name="confirm" autoComplete="off" required />
+              <input className="input block max-w-sm" name="confirm" autoComplete="off" required />
             </Field>
-            <Field label="6 digit code from your authenticator (a new one)">
-              <input className="input max-w-sm" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required />
-            </Field>
+            <CodeField />
           </Form>
         </Panel>
       )}
@@ -173,32 +173,24 @@ function Terms() {
 }
 
 function History() {
-  const entries = useApi<{ id: number; at: string; email: string; action: string; detail: string }[]>('/platform/admin/activity');
+  const entries = useApi<Entry[]>('/platform/admin/activity');
   return (
     <Panel title="What was done here">
       <Alert>{entries.error}</Alert>
-      <ul className="space-y-1 text-sm">
-        {entries.data?.map((entry) => (
-          <li key={entry.id}>
-            {entry.action} {entry.detail}
-            <span className="text-xs text-slate-500">
-              {' '}
-              · {entry.email} · {when(entry.at)}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <Entries entries={entries.data ?? []} />
     </Panel>
   );
 }
 
-const TABS = { companies: 'Companies', terms: 'Terms', history: 'History' } as const;
+const TABS = { companies: 'Companies', signups: 'Sign-ups', settings: 'Settings', terms: 'Terms', history: 'History' } as const;
 
 export default function PlatformPage() {
   // No company's date settings apply here: times are shown in this computer's zone.
   setCompanyFormat({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   const me = useApi<{ email: string }>('/platform/admin/me');
   const [tab, setTab] = useState<keyof typeof TABS>('companies');
+  // The company whose page is open, if any.
+  const [open, setOpen] = useState('');
   if (!me.data) {
     return (
       <main className="mx-auto max-w-sm p-8">
@@ -223,14 +215,20 @@ export default function PlatformPage() {
           </button>
         </div>
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         {(Object.keys(TABS) as (keyof typeof TABS)[]).map((key) => (
-          <button key={key} className={key === tab ? 'btn' : 'btn-light'} onClick={() => setTab(key)}>
+          <button key={key} className={key === tab ? 'btn' : 'btn-light'} onClick={() => {
+              setTab(key);
+              setOpen('');
+            }}
+          >
             {TABS[key]}
           </button>
         ))}
       </div>
-      {tab === 'companies' && <Companies />}
+      {tab === 'companies' && (open ? <CompanyPage slug={open} onBack={() => setOpen('')} /> : <Companies onOpen={setOpen} />)}
+      {tab === 'signups' && <Signups />}
+      {tab === 'settings' && <PlatformSettings />}
       {tab === 'terms' && <Terms />}
       {tab === 'history' && <History />}
     </main>

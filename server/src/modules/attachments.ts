@@ -3,6 +3,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { one, query } from '../lib/db.js';
+import { categoriesFor } from '../lib/document-categories.js';
 import { HttpError, logActivity } from '../lib/http.js';
 import type { Actor } from '../lib/permissions.js';
 import { paramId, requireRecord, staffName, text, type Kind } from '../lib/records.js';
@@ -24,14 +25,25 @@ const COLUMN = {
 } as const;
 type Owner = keyof typeof COLUMN;
 
+const category = z.string().max(40);
+
+/** Only employees and candidates have kinds of document, each their own. */
+function checkCategory(owner: Owner, value: string) {
+  const allowed = categoriesFor(owner);
+  if (!allowed.length) throw new HttpError(400, 'Only employees and candidates have document categories');
+  if (!allowed.includes(value)) throw new HttpError(400, 'Choose one of the categories');
+}
+
 /** Checks that the signed-in person may see the record in the address, and says which it is. */
 type Resolve = (request: FastifyRequest) => Promise<{ actor: Actor; recordId: number }>;
 
 const list = (owner: Owner, recordId: number) =>
   query(
     // A file the customer sent through their portal names the contact instead.
-    `SELECT a.id, a.name, a.size, a.created_at AS "createdAt", a.uploaded_by AS "uploadedBy", a.shared, a.resume,
-       COALESCE(${staffName('s')}, concat_ws(' ', k.first_name, k.last_name) || ' (customer)') AS uploader
+    `SELECT a.id, a.name, a.size, a.created_at AS "createdAt", a.uploaded_by AS "uploadedBy", a.shared, a.resume, a.category,
+       a.upload_link_id IS NOT NULL AS "byOwner",
+       CASE WHEN a.upload_link_id IS NOT NULL THEN 'Sent by them on the upload link'
+         ELSE COALESCE(${staffName('s')}, concat_ws(' ', k.first_name, k.last_name) || ' (customer)') END AS uploader
      FROM attachments a LEFT JOIN staff s ON s.id = a.uploaded_by LEFT JOIN contacts k ON k.id = a.uploaded_by_contact
      WHERE a.${COLUMN[owner]} = $1 ORDER BY a.id DESC`,
     [recordId],
@@ -42,8 +54,8 @@ const logName = (owner: Owner, name: string) => (owner === 'employees' || owner 
 
 /** A file of this record only: another record's file id is reported as missing. */
 async function find(owner: Owner, recordId: number, fileId: number) {
-  const file = await one<{ id: number; name: string; storedName: string; uploadedBy: number | null }>(
-    `SELECT id, name, stored_name AS "storedName", uploaded_by AS "uploadedBy" FROM attachments WHERE id = $1 AND ${COLUMN[owner]} = $2`,
+  const file = await one<{ id: number; name: string; storedName: string; uploadedBy: number | null; byOwner: boolean }>(
+    `SELECT id, name, stored_name AS "storedName", uploaded_by AS "uploadedBy", upload_link_id IS NOT NULL AS "byOwner" FROM attachments WHERE id = $1 AND ${COLUMN[owner]} = $2`,
     [fileId, recordId],
   );
   if (!file) throw new HttpError(404, 'File not found');
@@ -71,18 +83,16 @@ export function fileRoutesFor(app: FastifyInstance, base: string, owner: Owner, 
   app.post(`${base}/attachments`, async (request, reply) => {
     const { actor, recordId } = await resolve(request);
     // ?resume=1 marks the upload as the candidate's resume.
-    const resume = z.object({ resume: z.literal('1').optional() }).parse(request.query).resume === '1';
+    const asked = z.object({ resume: z.literal('1').optional(), category: category.optional() }).parse(request.query);
+    const resume = asked.resume === '1';
+    if (asked.category) checkCategory(owner, asked.category);
     if (resume && owner !== 'candidates') throw new HttpError(400, 'Only a candidate has a resume');
     const upload = await saveUpload(request);
     try {
-      await query(`INSERT INTO attachments (${COLUMN[owner]}, name, stored_name, size, uploaded_by, resume) VALUES ($1, $2, $3, $4, $5, $6)`, [
-        recordId,
-        upload.name,
-        upload.storedName,
-        upload.size,
-        actor.id,
-        resume,
-      ]);
+      await query(
+        `INSERT INTO attachments (${COLUMN[owner]}, name, stored_name, size, uploaded_by, resume, category) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [recordId, upload.name, upload.storedName, upload.size, actor.id, resume, asked.category ?? ''],
+      );
     } catch (error) {
       await removeUpload(upload.storedName);
       throw error;
@@ -101,7 +111,15 @@ export function fileRoutesFor(app: FastifyInstance, base: string, owner: Owner, 
   app.patch(`${base}/attachments/:fileId`, async (request) => {
     const { actor, recordId } = await resolve(request);
     const file = await find(owner, recordId, paramId(request, 'fileId'));
-    const change = z.union([z.strictObject({ shared: z.boolean() }), z.strictObject({ resume: z.boolean() })]).parse(request.body);
+    const change = z
+      .union([z.strictObject({ shared: z.boolean() }), z.strictObject({ resume: z.boolean() }), z.strictObject({ category })])
+      .parse(request.body);
+    if ('category' in change) {
+      checkCategory(owner, change.category);
+      await query('UPDATE attachments SET category = $2 WHERE id = $1', [file.id, change.category]);
+      await logActivity(actor.id, 'attachment.category', `a document (${owner} #${recordId})`);
+      return list(owner, recordId);
+    }
     if ('resume' in change) {
       // Anyone who may change the candidate may say which file the resume is.
       if (owner !== 'candidates') throw new HttpError(400, 'Only a candidate has a resume');
@@ -120,7 +138,8 @@ export function fileRoutesFor(app: FastifyInstance, base: string, owner: Owner, 
   app.delete(`${base}/attachments/:fileId`, async (request) => {
     const { actor, recordId } = await resolve(request);
     const file = await find(owner, recordId, paramId(request, 'fileId'));
-    if (!actor.isAdmin && file.uploadedBy !== actor.id) throw new HttpError(403, 'Only the person who added a file can delete it');
+    // What the person sent in themselves may be removed by anyone who can edit their record.
+    if (!actor.isAdmin && file.uploadedBy !== actor.id && !file.byOwner) throw new HttpError(403, 'Only the person who added a file can delete it');
     await query('DELETE FROM attachments WHERE id = $1', [file.id]);
     await removeUpload(file.storedName);
     await logActivity(actor.id, 'attachment.deleted', `${logName(owner, file.name)} (${owner} #${recordId})`);

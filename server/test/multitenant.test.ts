@@ -15,7 +15,7 @@ import { adoptDatabase, deleteTenant, findTenant, forEachTenant, legalDocuments,
 import { setServiceHttp } from '../src/lib/integrations.js';
 import { inTenant, slugFromHost, webOrigin, type Tenant } from '../src/lib/tenant.js';
 import { uploadDir } from '../src/modules/files.js';
-import { setPlatformMail } from '../src/modules/platform.js';
+import { setPlatformMail } from '../src/lib/platform-mail.js';
 
 const prefix = `crm_testt_${Date.now()}_`;
 process.env.MULTI_TENANT = 'yes';
@@ -96,7 +96,7 @@ describe('choosing the company', () => {
     assert.equal((await call(null, 'GET', '/customers')).status, 404);
     assert.equal((await call('nobody', 'GET', '/customers')).status, 404);
     assert.equal((await call(null, 'GET', '/auth/me')).status, 401);
-    assert.deepEqual((await call(null, 'GET', '/platform/where')).body, { multi: true, company: null, captcha: '' });
+    assert.deepEqual((await call(null, 'GET', '/platform/where')).body, { multi: true, company: null, captcha: '', signupOpen: true });
     assert.equal((await call('alpha', 'GET', '/platform/where')).body.company, 'Alpha Staffing');
     assert.equal((await call('alpha', 'POST', '/platform/signup', {})).status, 404);
     await assert.rejects(async () => query('SELECT 1'), /No company is selected/);

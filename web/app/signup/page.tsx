@@ -15,7 +15,7 @@ const suggest = (company: string) =>
     .slice(0, 32);
 
 export default function SignupPage() {
-  const where = useApi<{ multi: boolean; company: string | null; captcha: string }>('/platform/where');
+  const where = useApi<{ multi: boolean; company: string | null; captcha: string; signupOpen: boolean }>('/platform/where');
   const legal = useApi<{ version: string }>('/platform/legal');
   // A solved "I am human" box can be used once, so a failed try draws a new one.
   const [attempt, setAttempt] = useState(0);
@@ -57,7 +57,7 @@ export default function SignupPage() {
         <h1 className="text-xl font-semibold">Create your CRM</h1>
         {sent ? (
           <p className="text-sm">Check your email and open the link we sent, within 24 hours. If nothing arrives, look in spam.</p>
-        ) : legal.data && !legal.data.version ? (
+        ) : (legal.data && !legal.data.version) || where.data?.signupOpen === false ? (
           <p className="text-sm">Sign-up is not open yet.</p>
         ) : (
           <Form
