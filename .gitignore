@@ -1,0 +1,13 @@
+node_modules/
+# Backups contain all company data.
+backups/
+# Secrets. Only the .example files are kept.
+.env
+.env.*
+!.env.example
+server/uploads/
+server/uploads-test/
+web/.next/
+web/next-env.d.ts
+*.log
+.claude/

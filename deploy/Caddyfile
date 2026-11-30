@@ -1,0 +1,18 @@
+# HTTPS in front of the CRM. Caddy gets and renews the certificate for the domain by itself.
+{$CRM_DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	request_body {
+		max_size 11MB
+	}
+	# The API is reached directly, so it sees each visitor's real address for rate limits.
+	handle /api/* {
+		reverse_proxy api:4101
+	}
+	handle {
+		reverse_proxy web:4100
+	}
+}

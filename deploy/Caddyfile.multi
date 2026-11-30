@@ -1,0 +1,40 @@
+# HTTPS for many companies: the platform's domain and one subdomain each. A certificate is
+# fetched the first time a company's address is visited, only if the API says the company exists.
+{
+	on_demand_tls {
+		ask http://api:4101/api/platform/tls-check
+	}
+}
+
+(crm) {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	request_body {
+		max_size 11MB
+	}
+	# Asked by this proxy itself, never by visitors.
+	# A "handle" of its own, listed first: a bare "respond" would be ordered after the others.
+	handle /api/platform/tls-check {
+		respond 404
+	}
+	handle /api/* {
+		reverse_proxy api:4101
+	}
+	handle {
+		reverse_proxy web:4100
+	}
+}
+
+{$CRM_DOMAIN} {
+	import crm
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	import crm
+}

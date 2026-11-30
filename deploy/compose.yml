@@ -1,0 +1,89 @@
+# Production. Run from the project folder:
+#   docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
+# Only the proxy is reachable from outside.
+name: crm-prod
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    # Room for many companies: each may hold a few connections.
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: crm
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm"]
+      interval: 5s
+      retries: 30
+
+  api:
+    build: ../server
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4101
+      TRUST_PROXY: uniquelocal
+      # With many companies this database holds only their list; each company has its own beside it.
+      DATABASE_URL: postgresql://crm:${POSTGRES_PASSWORD}@postgres:5432/${CRM_DATABASE:-crm}
+      MULTI_TENANT: ${MULTI_TENANT:-no}
+      PLATFORM_SMTP_URL: ${PLATFORM_SMTP_URL:-}
+      PLATFORM_MAIL_FROM: ${PLATFORM_MAIL_FROM:-}
+      PLATFORM_CAPTCHA: ${PLATFORM_CAPTCHA:-}
+      PLATFORM_CAPTCHA_SITE_KEY: ${PLATFORM_CAPTCHA_SITE_KEY:-}
+      PLATFORM_CAPTCHA_SECRET: ${PLATFORM_CAPTCHA_SECRET:-}
+      MAX_TENANTS: ${MAX_TENANTS:-50}
+      TENANT_STORAGE_MB: ${TENANT_STORAGE_MB:-2048}
+      WEB_ORIGIN: https://${CRM_DOMAIN:?set CRM_DOMAIN in deploy/.env}
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET in deploy/.env}
+      UPLOAD_DIR: /data/uploads
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4101/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      retries: 10
+
+  web:
+    build: ../web
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      CRM_DOMAIN: ${CRM_DOMAIN}
+    volumes:
+      - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web]
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      KEEP_DAYS: ${KEEP_DAYS:-14}
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - ../backups:/backups
+      - uploads:/data/uploads:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:
